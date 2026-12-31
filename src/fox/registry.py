@@ -45,6 +45,10 @@ class ModelRegistry:
         if not isinstance(base_url, str):
             raise ValueError(f"Model alias {name!r} requires a base_url.")
         parsed = urlsplit(base_url.strip())
+        try:
+            parsed.port
+        except ValueError as exc:
+            raise ValueError(f"Model alias {name!r} has an invalid base_url port.") from exc
         if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError(f"Model alias {name!r} has an invalid base_url.")
         if not isinstance(model, str) or not model.strip() or len(model) > 128:
@@ -67,7 +71,8 @@ class ModelRegistry:
     def _atomic_write(self, content: str) -> None:
         fd, temp_name = tempfile.mkstemp(prefix=".fox-models-", suffix=".tmp", dir=self.path.parent)
         try:
-            os.fchmod(fd, 0o600)
+            if hasattr(os, "fchmod"):
+                os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
                 handle.write(content)
                 handle.flush()
