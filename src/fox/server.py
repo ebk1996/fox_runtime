@@ -47,14 +47,19 @@ class RegisterReq(BaseModel):
     @field_validator("base_url")
     @classmethod
     def validate_base_url(cls, value: str) -> str:
-        parsed = urlsplit(value.strip())
+        normalized = value.strip().rstrip("/")
+        parsed = urlsplit(normalized)
+        try:
+            parsed.port
+        except ValueError as exc:
+            raise ValueError("base_url has an invalid port.") from exc
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             raise ValueError("base_url must be an absolute HTTP(S) URL.")
         if parsed.username or parsed.password:
             raise ValueError("Do not embed credentials in base_url.")
         if parsed.query or parsed.fragment:
             raise ValueError("base_url cannot contain a query string or fragment.")
-        return value.rstrip("/")
+        return normalized
 
 
 @app.get("/")
