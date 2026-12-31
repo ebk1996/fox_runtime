@@ -1,13 +1,18 @@
-from typing import Any
+from typing import Any, Literal
+from urllib.parse import urlsplit
+import hmac
+
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
-from .config import FoxConfig
+from pydantic import BaseModel, Field, field_validator
+
+from .config import FoxConfig, validate_bind_security
 from .registry import ModelRegistry, ModelRoute
 from .router import stream_ollama_ndjson, stream_openai_chat
 
 
 cfg = FoxConfig()
+validate_bind_security(cfg)
 registry = ModelRegistry(cfg.models_file)
 app = FastAPI(title="FOX Local LLM Runtime")
 
@@ -15,22 +20,41 @@ app = FastAPI(title="FOX Local LLM Runtime")
 def require_auth(authorization: str | None = Header(default=None)) -> None:
     if not cfg.api_key:
         return
-    if authorization != f"Bearer {cfg.api_key}":
+    expected = f"Bearer {cfg.api_key}"
+    if not authorization or not hmac.compare_digest(authorization, expected):
         raise HTTPException(status_code=401, detail="Unauthorized")
 
 
+def require_write_auth(authorization: str | None = Header(default=None)) -> None:
+    if not cfg.api_key:
+        raise HTTPException(status_code=503, detail="Set FOX_API_KEY before enabling API model registration.")
+    require_auth(authorization)
+
+
 class ChatReq(BaseModel):
-    model: str
-    messages: list[dict[str, Any]]
+    model: str = Field(min_length=1, max_length=128)
+    messages: list[dict[str, Any]] = Field(min_length=1)
     stream: bool = True
 
 
 class RegisterReq(BaseModel):
-    name: str
-    backend: str
-    base_url: str
-    model: str
-    num_ctx: int = 8192
+    name: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:-]*$")
+    backend: Literal["llama_cpp", "vllm", "ollama"]
+    base_url: str = Field(min_length=8, max_length=2048)
+    model: str = Field(min_length=1, max_length=128)
+    num_ctx: int = Field(default=8192, ge=128, le=1048576)
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: str) -> str:
+        parsed = urlsplit(value.strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            raise ValueError("base_url must be an absolute HTTP(S) URL.")
+        if parsed.username or parsed.password:
+            raise ValueError("Do not embed credentials in base_url.")
+        if parsed.query or parsed.fragment:
+            raise ValueError("base_url cannot contain a query string or fragment.")
+        return value.rstrip("/")
 
 
 @app.get("/")
@@ -43,8 +67,8 @@ def api_tags() -> dict[str, Any]:
     routes = registry.load_all()
     return {
         "models": [
-            {"name": r.name, "model": r.name, "details": {"family": r.backend, "base_url": r.base_url}}
-            for r in routes.values()
+            {"name": route.name, "model": route.name, "details": {"family": route.backend}}
+            for route in routes.values()
         ]
     }
 
@@ -55,9 +79,12 @@ def v1_models() -> dict[str, Any]:
     return {"object": "list", "data": [{"id": name, "object": "model"} for name in routes]}
 
 
-@app.post("/api/aliases", dependencies=[Depends(require_auth)])
+@app.post("/api/aliases", dependencies=[Depends(require_write_auth)])
 def register_alias(req: RegisterReq) -> dict[str, Any]:
-    route = ModelRoute(name=req.name, backend=req.backend, base_url=req.base_url, model=req.model, num_ctx=req.num_ctx)
+    route = ModelRoute(
+        name=req.name, backend=req.backend, base_url=req.base_url,
+        model=req.model, num_ctx=req.num_ctx
+    )
     registry.upsert(route)
     return {"ok": True, "alias": req.name}
 
@@ -68,7 +95,10 @@ async def api_chat(req: ChatReq):
     route = routes.get(req.model)
     if not route:
         raise HTTPException(status_code=404, detail=f"Model not registered: {req.model}")
-    return StreamingResponse(stream_ollama_ndjson(route, req.messages, cfg.timeout_s), media_type="application/x-ndjson")
+    return StreamingResponse(
+        stream_ollama_ndjson(route, req.messages, cfg.timeout_s),
+        media_type="application/x-ndjson"
+    )
 
 
 @app.post("/v1/chat/completions", dependencies=[Depends(require_auth)])
@@ -77,4 +107,7 @@ async def v1_chat(req: ChatReq):
     route = routes.get(req.model)
     if not route:
         raise HTTPException(status_code=404, detail=f"Model not registered: {req.model}")
-    return StreamingResponse(stream_openai_chat(route, req.messages, cfg.timeout_s), media_type="text/event-stream")
+    return StreamingResponse(
+        stream_openai_chat(route, req.messages, cfg.timeout_s),
+        media_type="text/event-stream"
+    )
