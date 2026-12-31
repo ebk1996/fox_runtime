@@ -65,3 +65,51 @@ jobs:
           name: source-archive-inspection
           path: archive-inspection/
           if-no-files-found: error
+
+  promote-source:
+    name: Create review branch with FOX source tree
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    needs: inspect
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+      - name: Extract FOX source without executing it
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path, PurePosixPath
+          from zipfile import ZipFile
+          import shutil
+          archive = Path("fox-runtime.zip")
+          with ZipFile(archive) as zf:
+              for info in zf.infolist():
+                  name = info.filename.replace(chr(92), "/")
+                  parts = PurePosixPath(name).parts
+                  if name.startswith("/") or ".." in parts or not parts or parts[0] != "fox-runtime":
+                      raise SystemExit(f"Unsafe or unexpected member: {name}")
+                  relative = Path(*parts[1:])
+                  if not relative.parts:
+                      continue
+                  if relative.as_posix() == "README.md":
+                      target = Path("docs/archive-reference/FOX-README.md")
+                  elif relative.parts[0] == "docs":
+                      target = Path("docs/fox-runtime") / relative.name
+                  else:
+                      target = relative
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  if target.exists():
+                      raise SystemExit(f"Refusing to overwrite existing source: {target}")
+                  with zf.open(info) as src, target.open("wb") as dst:
+                      shutil.copyfileobj(src, dst)
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          BRANCH="automation/fox-source-extract-${GITHUB_RUN_ID}"
+          git checkout -b "$BRANCH"
+          git add .env.example pyproject.toml config src docs
+          git commit -m "Extract FOX runtime source snapshot for review"
+          git push origin "$BRANCH"
