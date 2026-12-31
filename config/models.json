@@ -1,0 +1,14 @@
+{
+  "fox-coder": {
+    "backend": "llama_cpp",
+    "base_url": "http://127.0.0.1:8081",
+    "model": "local-gguf",
+    "num_ctx": 8192
+  },
+  "ollama-fallback": {
+    "backend": "ollama",
+    "base_url": "http://127.0.0.1:11434",
+    "model": "qwen3:4b",
+    "num_ctx": 8192
+  }
+}
